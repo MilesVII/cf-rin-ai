@@ -21,8 +21,8 @@ export async function list(db: KyselyDB, chat: string) {
 				const [, date] = parseDateDMY(at);
 				return {
 					id, message,
-					at: date!.getTime(),
-					date: date!.toLocaleDateString("ru")
+					at: date?.getTime() ?? Number.MAX_SAFE_INTEGER,
+					date: date?.toLocaleDateString("ru") ?? `malformed date "${at}"`
 				};
 			}
 		)
@@ -32,12 +32,13 @@ export async function list(db: KyselyDB, chat: string) {
 }
 
 export async function remove(db: KyselyDB, id: number, chat: string) {
-	
-	await db
-	.deleteFrom("reminders")
-	.where("id", "=", id)
-	.where("chat", "=", chat)
-	.execute();
+	const result = await db
+		.deleteFrom("reminders")
+		.where("id", "=", id)
+		.where("chat", "=", chat)
+		.executeTakeFirst();
+
+	return (result.numDeletedRows ?? 0n) > 0n;
 }
 
 export async function removeFew(db: KyselyDB, ids: number[]) {

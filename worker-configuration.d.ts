@@ -9,9 +9,9 @@ declare namespace Cloudflare {
 		RIN_STATE: KVNamespace;
 		TG_ME: string;
 		TG_TOKEN: string;
+		TG_SECRET: string;
 		OR_KEY: string;
 		rin_d1: D1Database;
-		AI: Ai;
 		ASSETS: Fetcher;
 	}
 }

@@ -25,7 +25,7 @@ function parseTgMessage(raw: any, me: string): RinMessage | null {
 			to: raw.message?.reply_to_message?.from?.id,
 			message: {
 				id: raw.message?.reply_to_message?.message_id,
-				text: raw.message?.reply_to_message?.textx
+				text: raw.message?.reply_to_message?.text ?? raw.message?.reply_to_message?.caption
 			}
 		}) : undefined,
 		raw: raw

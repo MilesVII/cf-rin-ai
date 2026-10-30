@@ -1,4 +1,3 @@
-import { aiDrawFactory } from "./ai";
 import { connectDB, createConnector } from "./db";
 import { emo } from "./emo";
 import { add, removeFew } from "./reminders";
@@ -25,18 +24,18 @@ export default {
 			.selectFrom("reminders")
 			.selectAll()
 			.execute();
-		
-		const filtered = reminders
-			.map(r => {
-				const [, date] = parseDateDMY(r.at);
-				return {...r, at: date!.getTime()};
-			})
-			.filter(r => r.at <= Date.now());
+
+		const filtered = reminders.filter(r => {
+			const [, date] = parseDateDMY(r.at);
+			if (!date) console.error(`reminder #${r.id} has malformed date "${r.at}"`);
+			return date && date.getTime() <= Date.now();
+		});
 
 		if (filtered.length === 0) return;
 
+		const sent: number[] = [];
 		for (const reminder of filtered) {
-			await tg("sendMessage", {
+			const response = await tg("sendMessage", {
 				chat_id: reminder.chat,
 				text: `REMINDER\n${reminder.message}`,
 				reply_markup: {
@@ -46,14 +45,22 @@ export default {
 					]
 				}
 			}, env.TG_TOKEN);
+			// failed ones stay in the db and are retried on the next run
+			if (response.ok) sent.push(reminder.id);
 		}
-		await removeFew(db, filtered.map(r => r.id));
+		if (sent.length > 0) await removeFew(db, sent);
 	},
 
 	async fetch(request, env, ctx): Promise<Response> {
+		// telegram sends the secret_token passed to setWebhook in this header;
+		// webhook registration requests must carry it as well
+		if (!env.TG_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.TG_SECRET) {
+			return new Response(null, { status: 401 });
+		}
+
 		const newWebhook = request.headers.get("x-set-tg-webhook");
 		if (newWebhook) {
-			return registerTgWebhook(newWebhook, env.TG_TOKEN);
+			return registerTgWebhook(newWebhook, env.TG_TOKEN, env.TG_SECRET);
 		}
 		
 		const messageRaw = request.headers.get("Content-Type") === "application/json"
@@ -61,12 +68,10 @@ export default {
 			: await request.text();
 
 		const storageInstance = storage(env.RIN_STATE);
-		const drawAi = aiDrawFactory(env.AI);
 		const parsed = parseTgUpdate(messageRaw, env.TG_ME);
 
 		const rinputs: Rinputs = {
 			aiKey: env.OR_KEY,
-			drawAi,
 			message: parsed,
 			storage: storageInstance,
 			tgToken: env.TG_TOKEN,
@@ -89,6 +94,11 @@ async function route(parsed: any, env: Env, rinputs: Rinputs) {
 	}
 
 	if (parsed?.cbq) {
+		// answer right away so the button stops spinning even for unknown data
+		await tg("answerCallbackQuery", {
+			callback_query_id: parsed.id
+		}, env.TG_TOKEN);
+
 		const offsetDays = {
 			[REMINDER_BUTTON_1DAY]: 1,
 			[REMINDER_BUTTON_WEEK]: 7
@@ -105,9 +115,6 @@ async function route(parsed: any, env: Env, rinputs: Rinputs) {
 
 		await add(db, parsed.message.chat.id, dateToDMY(at), message);
 
-		await tg("answerCallbackQuery", {
-			callback_query_id: parsed.id
-		}, env.TG_TOKEN);
 		await tgReport(
 			`reminder is set at ${at.toLocaleDateString("ru")}`,
 			env.TG_TOKEN,
@@ -135,11 +142,12 @@ async function route(parsed: any, env: Env, rinputs: Rinputs) {
 	await processRinMessage(rinputs);
 }
 
-async function registerTgWebhook(url: string, tgToken: string) {
+async function registerTgWebhook(url: string, tgToken: string, secret: string) {
 	console.log(`setting webhook to ${url}`);
 
 	return await tg("setWebhook", {
 		url,
+		secret_token: secret,
 		allowed_updates: ["message", "inline_query", "callback_query"]
 	}, tgToken);
 }

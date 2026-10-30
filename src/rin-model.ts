@@ -1,7 +1,7 @@
 import { ask } from "./or";
 import * as reminders from "./reminders";
 import { Rinputs } from "./types";
-import { tg, pickRandom, sleep, escapeMarkdown, popRandom, tgFD, recoverConversationChain, parseDateDMY } from "./utils";
+import { tg, pickRandom, sleep, escapeMarkdown, popRandom, recoverConversationChain, parseDateDMY, splitText, TG_TEXT_LIMIT } from "./utils";
 import seedrandom from "seedrandom";
 
 export type RinMessage = {
@@ -32,9 +32,6 @@ export type SayInputPayload = {
 	mode: "picture-id",
 	id: string
 } | {
-	mode: "picture-bytes",
-	data: Uint8Array
-} | {
 	mode: "album",
 	ids: string[]
 } | {
@@ -53,7 +50,7 @@ type SayInput = SayInputPayload & {
 type SayFunction = (msg: SayInput, mkdn?: boolean) => Promise<Response>;
 
 export async function processRinMessage(rinputs: Rinputs) {
-	const {message, tgToken, storage, aiKey, drawAi} = rinputs;
+	const {message, tgToken} = rinputs;
 	if (message.personal) {
 		await tg(
 			"sendMessage",
@@ -81,7 +78,7 @@ function roll(threshold: number) {
 	return Math.random() < threshold;
 }
 
-async function rinModel(say: SayFunction, { message, storage, aiKey, drawAi, dbConnector}: Rinputs){
+async function rinModel(say: SayFunction, { message, storage, aiKey, dbConnector}: Rinputs){
 	const prefs = await storage.get("config");
 	const state = await storage.get("state");
 
@@ -178,7 +175,7 @@ async function rinModel(say: SayFunction, { message, storage, aiKey, drawAi, dbC
 				});
 
 				const comment = cards
-					.map((card, index) => `${index + 1}\\. *${card.name}* \\| *${card.ru.name}*\n_${escapeMarkdown(card.description)}_`)
+					.map((card, index) => `${index + 1}\\. *${escapeMarkdown(card.name)}* \\| *${escapeMarkdown(card.ru.name)}*\n_${escapeMarkdown(card.description)}_`)
 					.join("\n\n");
 
 				await say({
@@ -189,10 +186,11 @@ async function rinModel(say: SayFunction, { message, storage, aiKey, drawAi, dbC
 				const aiResponse = await aiResponsePromise;
 				const answer = aiResponse.success ? aiResponse.answer : `E${aiResponse.code}: ${aiResponse.message}`
 
-				await say({
-					mode: "text",
-					text: answer
-				});
+				for (const part of splitText(answer, TG_TEXT_LIMIT))
+					await say({
+						mode: "text",
+						text: part
+					});
 
 				break;
 			}
@@ -240,28 +238,6 @@ async function rinModel(say: SayFunction, { message, storage, aiKey, drawAi, dbC
 				await say({
 					mode: "mkdn",
 					text: help,
-				});
-				break;
-			}
-			case ("draw"): {
-				const commands = prefs.appealedCommands.find(({command}) => command === "draw")?.triggers
-				if (!commands) break;
-
-				let prompt: string | null = null;
-				for (let cmd of commands) {
-					const pt = messageText.split(cmd)[1];
-					if (pt) {
-						prompt = pt;
-						break;
-					}
-				}
-				if (!prompt) break;
-
-				const response = await drawAi(prompt);
-				await say({
-					mode: "picture-bytes",
-					data: response,
-					reply: message.isReply?.to
 				});
 				break;
 			}
@@ -319,20 +295,29 @@ async function rinModel(say: SayFunction, { message, storage, aiKey, drawAi, dbC
 
 				await say({
 					mode: "text",
-					text: list.map(({ id, message, date }) => `#${id} at ${date}: ${message}`).join("\n")
+					text: list.length
+						? list.map(({ id, message, date }) => `#${id} at ${date}: ${message}`).join("\n")
+						: "no reminders set"
 				});
 				break;
 			}
 			case ("unremind"): {
-				const [id] = messageText.split("\n").slice(1);
-				if (!id) break;
+				const [rawId] = messageText.split("\n").slice(1);
+				const id = parseInt(rawId?.trim().replace(/^#/, "") ?? "");
+				if (isNaN(id)) {
+					await say({
+						mode: "text",
+						text: `nothing unreminded. specify reminder id on second line`
+					});
+					break;
+				}
 
 				const db = dbConnector()
-				await reminders.remove(db, parseInt(id.trim()), message.origin.chat);
+				const removed = await reminders.remove(db, id, message.origin.chat);
 
 				await say({
 					mode: "text",
-					text: `#${id} unreminded`
+					text: removed ? `#${id} unreminded` : `#${id} not found`
 				});
 				break;
 			}
@@ -341,42 +326,47 @@ async function rinModel(say: SayFunction, { message, storage, aiKey, drawAi, dbC
 
 				const aiPrefs = await storage.get("ai");
 				const conversations = await storage.get("aiConversations") ?? {};
-				if (message.isReply && !conversations[message.isReply.message.id])
-					conversations[message.isReply.message.id] = {
+				const replied = message.isReply;
+				// entries without text are left over from the reply text parsing bug, so they get reseeded too
+				if (replied?.message.text && !conversations[replied.message.id]?.text)
+					conversations[replied.message.id] = {
 						previous: null,
-						text: message.isReply.message.text,
-						fromUser: false
+						text: replied.message.text,
+						fromUser: replied.to != prefs.me
 					};
 				if (!conversations[message.origin.id])
 					conversations[message.origin.id] = {
-						previous: message.isReply?.message.id ?? null,
+						previous: replied && conversations[replied.message.id]?.text ? replied.message.id : null,
 						text: message.origin.text,
 						fromUser: true
 					};
 
-				const chain = recoverConversationChain(conversations, message.origin.id);
-				if (chain.some(([, text]) => !text)) break;
+				const chain = recoverConversationChain(conversations, message.origin.id)
+					.filter(([, text]) => text);
 
 				const response = await ask(aiKey, chain, aiPrefs.systemPrompt, aiPrefs.models)
-				const tgResponse = await say({
-					mode: "text",
-					text: response.success ? response.answer : `E${response.code}: ${response.message}`,
-					reply: message.isReply?.to
-				});
-				if (tgResponse.ok && response.success) {
-					const tgData = await tgResponse.json() as any;
-					if (tgData.ok) {
+				const answer = response.success ? response.answer : `E${response.code}: ${response.message}`;
 
-						const responseMessageId = tgData.result.message_id as number;
-						conversations[responseMessageId] = {
-							previous: message.origin.id,
-							text: response.answer,
-							fromUser: false
-						};
-						
-						await storage.set("aiConversations", conversations);
-					}
+				let previous = message.origin.id;
+				for (const part of splitText(answer, TG_TEXT_LIMIT)) {
+					const tgResponse = await say({
+						mode: "text",
+						text: part,
+						reply: true
+					});
+					if (!tgResponse.ok || !response.success) break;
+
+					const tgData = await tgResponse.json() as any;
+					const responseMessageId = tgData.result.message_id as number;
+					conversations[responseMessageId] = {
+						previous,
+						text: part,
+						fromUser: false
+					};
+					previous = responseMessageId;
 				}
+				if (previous !== message.origin.id)
+					await storage.set("aiConversations", conversations);
 				break;
 			}
 		}
@@ -425,15 +415,6 @@ function say(options: any, rinToken: string, input: SayInput){
 				...commons,
 				photo: input.id,
 			}, rinToken);
-		}
-		case ("picture-bytes"): {
-			const blob = new Blob([input.data], { type: "image/png" });
-
-			const formData = new FormData();
-			formData.append("chat_id", commons.chat_id);
-			formData.append("photo", blob, "image.png");
-
-			return tgFD("sendPhoto", formData, rinToken);
 		}
 		case ("album"): {
 			return tg("sendMediaGroup", {

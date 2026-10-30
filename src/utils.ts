@@ -58,23 +58,38 @@ export function chunk<T>(a: T[], chunksize: number): T[][] {
 	return r;
 }
 
-export function tg(command: string, payload: any, token: string) {
+export async function tg(command: string, payload: any, token: string) {
 	const url = `https://api.telegram.org/bot${token}/${command}`;
-	return fetch(url, {
+	const body = JSON.stringify(payload);
+	const response = await fetch(url, {
 		method: "POST",
 		headers: {
 			"Content-Type": "application/json"
 		},
-		body: JSON.stringify(payload)
+		body
 	});
+
+	if (!response.ok) {
+		// clone so callers can still read the body
+		const error = await response.clone().text();
+		console.error(`tg ${command} failed with ${response.status}: ${error}\npayload: ${body.slice(0, 1000)}`);
+	}
+	return response;
 }
 
-export function tgFD(command: string, payload: FormData, token: string) {
-	const url = `https://api.telegram.org/bot${token}/${command}`;
-	return fetch(url, {
-		method: "POST",
-		body: payload
-	});
+export const TG_TEXT_LIMIT = 4096;
+
+export function splitText(text: string, limit: number): string[] {
+	const parts: string[] = [];
+	let rest = text;
+	while (rest.length > limit) {
+		const newline = rest.lastIndexOf("\n", limit);
+		const cut = newline > limit / 2 ? newline : limit;
+		parts.push(rest.slice(0, cut));
+		rest = rest.slice(cut).replace(/^\n/, "");
+	}
+	parts.push(rest);
+	return parts;
 }
 
 export function tgReport(message: string, token: string, me: string | number){
@@ -98,12 +113,9 @@ export async function sleep(ms: number){
 	return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-//https://github.com/edwmurph/escape-markdown/blob/master/index.js
+// every character MarkdownV2 reserves, see https://core.telegram.org/bots/api#markdownv2-style
 export function escapeMarkdown(raw: string){
-	const substitutions = {'*': '\\*','#': '\\#','(': '\\(',')': '\\)','[': '\\[',']': '\\]',_: '\\_','\\': '\\\\','+': '\\+','-': '\\-','`': '\\`','<': '&lt;','>': '&gt;','&': '&amp;', '.': '\\.'};
-
-	// @ts-ignore
-	return raw.replace(/./g, m => substitutions[m] ?? m);
+	return raw.replace(/[_*[\]()~`>#+\-=|{}.!\\]/g, "\\$&");
 }
 
 export function pickRandom<T>(array: T[], random = Math.random()): T {

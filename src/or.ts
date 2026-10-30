@@ -46,10 +46,20 @@ export const ask: Ask = async (key, dialog, systemPrompt, models, maxTokens = 32
 
 	if (response.ok) {
 		const yapping: any = await response.json();
+		const choice = yapping.choices?.[0];
+		const answer = choice?.message?.content as string | undefined;
+		if (!answer?.trim()) {
+			console.error("empty LLM response", JSON.stringify(yapping));
+			return {
+				success: false,
+				code: response.status,
+				message: yapping.error?.message ?? `empty answer (finish reason: ${choice?.finish_reason ?? "none"})`
+			};
+		}
 		return {
 			success: true,
-			tokenUsage: yapping.usage.total_tokens,
-			answer: yapping.choices[0].message.content as string,
+			tokenUsage: yapping.usage?.total_tokens ?? 0,
+			answer,
 			messages
 		};
 	} else {

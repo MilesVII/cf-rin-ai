@@ -1,4 +1,3 @@
-import { AIDrawUnit } from "./ai";
 import { KyselyDB } from "./db";
 import { RinMessage } from "./rin-model";
 import { Storage } from "./storage";
@@ -28,6 +27,5 @@ export type Rinputs = {
 	tgToken: string,
 	storage: Storage,
 	aiKey: string,
-	drawAi: AIDrawUnit,
 	dbConnector: () => KyselyDB
 }
