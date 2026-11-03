@@ -1,7 +1,7 @@
 import { ask } from "./or";
 import * as reminders from "./reminders";
 import { Rinputs } from "./types";
-import { tg, pickRandom, sleep, escapeMarkdown, popRandom, recoverConversationChain, parseDateDMY, splitText, TG_TEXT_LIMIT } from "./utils";
+import { tg, pickRandom, sleep, escapeMarkdown, popRandom, recoverConversationChain, parseDateDMY, splitText, TG_TEXT_LIMIT, TG_PLACEHOLDER, tgMessageId, tgFillPlaceholder } from "./utils";
 import seedrandom from "seedrandom";
 
 export type RinMessage = {
@@ -78,7 +78,7 @@ function roll(threshold: number) {
 	return Math.random() < threshold;
 }
 
-async function rinModel(say: SayFunction, { message, storage, aiKey, dbConnector}: Rinputs){
+async function rinModel(say: SayFunction, { message, storage, aiKey, dbConnector, tgToken }: Rinputs){
 	const prefs = await storage.get("config");
 	const state = await storage.get("state");
 
@@ -183,14 +183,27 @@ async function rinModel(say: SayFunction, { message, storage, aiKey, dbConnector
 					text: comment
 				});
 
+				let placeholderId = await tgMessageId(await say({
+					mode: "text",
+					text: TG_PLACEHOLDER
+				}));
+
 				const aiResponse = await aiResponsePromise;
 				const answer = aiResponse.success ? aiResponse.answer : `E${aiResponse.code}: ${aiResponse.message}`
 
-				for (const part of splitText(answer, TG_TEXT_LIMIT))
-					await say({
-						mode: "text",
-						text: part
-					});
+				for (const part of splitText(answer, TG_TEXT_LIMIT)) {
+					await tgFillPlaceholder(
+						message.origin.chat,
+						placeholderId,
+						part,
+						tgToken,
+						() => say({
+							mode: "text",
+							text: part
+						})
+					);
+					placeholderId = null;
+				}
 
 				break;
 			}
@@ -344,16 +357,30 @@ async function rinModel(say: SayFunction, { message, storage, aiKey, dbConnector
 				const chain = recoverConversationChain(conversations, message.origin.id)
 					.filter(([, text]) => text);
 
+				let placeholderId = await tgMessageId(await say({
+					mode: "text",
+					text: TG_PLACEHOLDER,
+					reply: true
+				}));
+
 				const response = await ask(aiKey, chain, aiPrefs.systemPrompt, aiPrefs.models)
 				const answer = response.success ? response.answer : `E${response.code}: ${response.message}`;
 
 				let previous = message.origin.id;
 				for (const part of splitText(answer, TG_TEXT_LIMIT)) {
-					const tgResponse = await say({
-						mode: "text",
-						text: part,
-						reply: true
-					});
+					// first part replaces the placeholder, the rest go as new messages
+					const tgResponse = await tgFillPlaceholder(
+						message.origin.chat,
+						placeholderId,
+						part,
+						tgToken,
+						() => say({
+							mode: "text",
+							text: part,
+							reply: true
+						})
+					);
+					placeholderId = null;
 					if (!tgResponse.ok || !response.success) break;
 
 					const tgData = await tgResponse.json() as any;

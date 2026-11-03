@@ -79,6 +79,35 @@ export async function tg(command: string, payload: any, token: string) {
 
 export const TG_TEXT_LIMIT = 4096;
 
+// shown while waiting for an LLM response, then edited into the answer
+export const TG_PLACEHOLDER = "...";
+
+export async function tgMessageId(response: Response): Promise<number | null> {
+	if (!response.ok) return null;
+	const data = await response.json() as any;
+	return data?.result?.message_id ?? null;
+}
+
+// edits the placeholder into `text`; sends a new message via `fallback`
+// when there is no placeholder or the edit failed
+export async function tgFillPlaceholder(
+	chat: string | number,
+	placeholderId: number | null,
+	text: string,
+	token: string,
+	fallback: () => Promise<Response>
+) {
+	if (placeholderId !== null) {
+		const response = await tg("editMessageText", {
+			chat_id: chat,
+			message_id: placeholderId,
+			text
+		}, token);
+		if (response.ok) return response;
+	}
+	return fallback();
+}
+
 export function splitText(text: string, limit: number): string[] {
 	const parts: string[] = [];
 	let rest = text;

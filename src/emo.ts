@@ -1,5 +1,5 @@
 import { ask } from "./or";
-import { tg, tgReport } from "./utils";
+import { tg, tgReport, tgMessageId, tgFillPlaceholder, TG_PLACEHOLDER } from "./utils";
 import { encode } from "uint8-to-base64";
 
 export async function emo(fileId: string, fileSize: number, chat: number, tgToken: string, orKey: string) {
@@ -25,6 +25,10 @@ export async function emo(fileId: string, fileSize: number, chat: number, tgToke
 	const b64 = encode(bytes);
 	const text = "please describe the emotion conveyed in this picture using one or few words";
 
+	const placeholderId = await tgMessageId(await tgReport(TG_PLACEHOLDER, tgToken, chat));
+	const respond = (message: string) =>
+		tgFillPlaceholder(chat, placeholderId, message, tgToken, () => tgReport(message, tgToken, chat));
+
 	const result = await ask(
 		orKey,
 		[[true, text, `data:image/webp;base64,${b64}`]],
@@ -34,9 +38,9 @@ export async function emo(fileId: string, fileSize: number, chat: number, tgToke
 	);
 
 	if (result.success) {
-		await tgReport(result.answer, tgToken, chat);
+		await respond(result.answer);
 	} else {
 		console.error(result.code, result.message);
-		await tgReport(`E code ${result.code} message ${result.message}`, tgToken, chat);
+		await respond(`E code ${result.code} message ${result.message}`);
 	}
 }
