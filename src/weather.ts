@@ -26,7 +26,7 @@ export type WeatherSubscriber = {
 	mapImageUrl?: string
 };
 
-const DEFAULT_MODELS = ["anthropic/claude-haiku-5.5", "google/gemini-3.1-flash-lite"];
+const DEFAULT_MODELS = ["deepseek/deepseek-v4.1-flash", "anthropic/claude-haiku-5.5"];
 
 const SYSTEM_PROMPT = `You write a short daily weather heads-up that a Telegram bot sends to one person.
 You get a digest of the 7-day forecast for their place, already analyzed by code: pressure tendencies, pressure systems passing over (with the side they come from), air mass changes (front-like), daily extremes and a 6-hourly timeline.
