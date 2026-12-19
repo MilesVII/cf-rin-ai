@@ -1,5 +1,6 @@
 import type { SayInputPayload } from "./rin-model";
 import { AIConversations } from "./utils";
+import type { WeatherSubscriber } from "./weather";
 
 
 type AppealedCommand = {
@@ -57,7 +58,8 @@ export type StorageSchema = {
 		potd: POTDGame,
 		protectedCommandFailResponse: SayInputPayload[],
 		inline: InlineConfig[],
-		weather: [user: string, location: string][]
+		// legacy [chat, open-meteo location query] tuples are still accepted
+		weather: (WeatherSubscriber | [user: string, location: string])[]
 	},
 	state: {
 		drafted: boolean

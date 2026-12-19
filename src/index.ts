@@ -6,7 +6,7 @@ import { Storage, StorageSchema } from "./storage";
 import { parseTgUpdate, processInlineQuery } from "./tg";
 import { Rinputs } from "./types";
 import { dateToDMY, nothrowParse, parseDateDMY, tg, tgReport } from "./utils";
-import { weather } from "./weather";
+import { normalizeSubscriber, weather } from "./weather";
 
 const REMINDER_BUTTON_1DAY = "REM-PP-1DAY";
 const REMINDER_BUTTON_WEEK = "REM-PP-WEEK";
@@ -15,9 +15,9 @@ export default {
 	async scheduled(controller, env, ctx) {
 		const storageInstance = storage(env.RIN_STATE);
 		const config = await storageInstance.get("config");
-		const promises = config.weather.map(
-			([user, location]) => weather(env.TG_TOKEN, user, location)
-		);
+		const promises = config.weather
+			.map(normalizeSubscriber)
+			.flatMap(sub => sub ? [weather(sub, env.TG_TOKEN, env.OR_KEY, env.RIN_STATE)] : []);
 		ctx.waitUntil(Promise.all(promises));
 		const db = connectDB(env.rin_d1);
 		const reminders = await db
