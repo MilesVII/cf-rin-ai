@@ -97,11 +97,32 @@ async function fetchImage(url: string) {
 	}
 }
 
+// openrouter errors come as raw JSON bodies; dig out the readable part
+function failureReason(code: number, raw: string) {
+	let text = raw;
+	try {
+		const parsed = JSON.parse(raw);
+		const error = parsed?.error;
+		const provider = error?.metadata?.provider_name;
+		const detail = error?.metadata?.raw;
+		text = [
+			error?.message ?? raw,
+			provider ? `provider ${provider}` : "",
+			typeof detail === "string" ? detail : ""
+		].filter(Boolean).join("; ");
+	} catch {}
+	text = text.replace(/\s+/g, " ").trim();
+	if (text.length > 300) text = text.slice(0, 300) + "…";
+	// 200: the request went through but the answer was empty; 0: no response at all
+	return code === 200 || code === 0 ? text : `HTTP ${code}: ${text}`;
+}
+
 async function send(text: string, tgToken: string, chat: string) {
 	for (const part of splitText(text, TG_TEXT_LIMIT)) await tgReport(part, tgToken, chat);
 }
 
-export async function weather(sub: WeatherSubscriber, tgToken: string, orKey: string, kv: KVNamespace) {
+// resolves to whether a forecast was sent
+export async function weather(sub: WeatherSubscriber, tgToken: string, orKey: string, kv: KVNamespace): Promise<boolean> {
 	const unit = sub.pressureUnit ?? "mmHg";
 	let report;
 	try {
@@ -109,7 +130,7 @@ export async function weather(sub: WeatherSubscriber, tgToken: string, orKey: st
 		report = digest(forecast, unit);
 	} catch (e) {
 		console.error(`weather for ${sub.chat} failed`, e);
-		return;
+		return false;
 	}
 
 	const [image, previous] = await Promise.all([
@@ -144,16 +165,23 @@ export async function weather(sub: WeatherSubscriber, tgToken: string, orKey: st
 		system,
 		sub.models ?? DEFAULT_MODELS,
 		1500
-	);
+	).catch((e: unknown) => ({
+		success: false as const,
+		code: 0,
+		message: `request failed: ${e instanceof Error ? e.message : String(e)}`
+	}));
 
 	let message: string;
+	let note = "";
 	if (result.success) {
 		message = result.answer.trim();
 	} else {
 		console.error(`weather LLM for ${sub.chat} failed`, result.code, result.message);
 		message = plainReport(report);
+		note = `\n\n⚠️ plain summary: the LLM briefing failed (${failureReason(result.code, result.message)})`;
 	}
-	await send(message, tgToken, sub.chat);
+	// the note is not stored as part of the previous briefing
+	await send(message + note, tgToken, sub.chat);
 
 	const current: PreviousBriefing = { at: report.now, outlook: report.outlook, message };
 	try {
@@ -161,4 +189,5 @@ export async function weather(sub: WeatherSubscriber, tgToken: string, orKey: st
 	} catch (e) {
 		console.error(`saving weather for ${sub.chat} failed`, e);
 	}
+	return true;
 }

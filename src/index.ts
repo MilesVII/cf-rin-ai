@@ -10,45 +10,11 @@ import { normalizeSubscriber, weather } from "./weather";
 
 const REMINDER_BUTTON_1DAY = "REM-PP-1DAY";
 const REMINDER_BUTTON_WEEK = "REM-PP-WEEK";
+const FORCE_CRON_COMMAND = "/cron";
 
 export default {
 	async scheduled(controller, env, ctx) {
-		const storageInstance = storage(env.RIN_STATE);
-		const config = await storageInstance.get("config");
-		const promises = config.weather
-			.map(normalizeSubscriber)
-			.flatMap(sub => sub ? [weather(sub, env.TG_TOKEN, env.OR_KEY, env.RIN_STATE)] : []);
-		ctx.waitUntil(Promise.all(promises));
-		const db = connectDB(env.rin_d1);
-		const reminders = await db
-			.selectFrom("reminders")
-			.selectAll()
-			.execute();
-
-		const filtered = reminders.filter(r => {
-			const [, date] = parseDateDMY(r.at);
-			if (!date) console.error(`reminder #${r.id} has malformed date "${r.at}"`);
-			return date && date.getTime() <= Date.now();
-		});
-
-		if (filtered.length === 0) return;
-
-		const sent: number[] = [];
-		for (const reminder of filtered) {
-			const response = await tg("sendMessage", {
-				chat_id: reminder.chat,
-				text: `REMINDER\n${reminder.message}`,
-				reply_markup: {
-					inline_keyboard: [
-						[{ text: "remind tomorrow",     callback_data: REMINDER_BUTTON_1DAY }],
-						[{ text: "remind a week later", callback_data: REMINDER_BUTTON_WEEK }]
-					]
-				}
-			}, env.TG_TOKEN);
-			// failed ones stay in the db and are retried on the next run
-			if (response.ok) sent.push(reminder.id);
-		}
-		if (sent.length > 0) await removeFew(db, sent);
+		ctx.waitUntil(runCron(env));
 	},
 
 	async fetch(request, env, ctx): Promise<Response> {
@@ -86,6 +52,68 @@ export default {
 	},
 } satisfies ExportedHandler<Env>;
 
+// the scheduled job; also runs on FORCE_CRON_COMMAND from TG_ME
+async function runCron(env: Env) {
+	const storageInstance = storage(env.RIN_STATE);
+	const config = await storageInstance.get("config");
+	// settled, so one failing subscriber neither breaks the others nor the reminders
+	const weatherRun = Promise.allSettled(config.weather
+		.map(normalizeSubscriber)
+		.flatMap(sub => sub ? [weather(sub, env.TG_TOKEN, env.OR_KEY, env.RIN_STATE)] : []));
+
+	const db = connectDB(env.rin_d1);
+	const reminders = await db
+		.selectFrom("reminders")
+		.selectAll()
+		.execute();
+
+	const filtered = reminders.filter(r => {
+		const [, date] = parseDateDMY(r.at);
+		if (!date) console.error(`reminder #${r.id} has malformed date "${r.at}"`);
+		return date && date.getTime() <= Date.now();
+	});
+
+	const sent: number[] = [];
+	for (const reminder of filtered) {
+		const response = await tg("sendMessage", {
+			chat_id: reminder.chat,
+			text: `REMINDER\n${reminder.message}`,
+			reply_markup: {
+				inline_keyboard: [
+					[{ text: "remind tomorrow",     callback_data: REMINDER_BUTTON_1DAY }],
+					[{ text: "remind a week later", callback_data: REMINDER_BUTTON_WEEK }]
+				]
+			}
+		}, env.TG_TOKEN);
+		// failed ones stay in the db and are retried on the next run
+		if (response.ok) sent.push(reminder.id);
+	}
+	if (sent.length > 0) await removeFew(db, sent);
+
+	const weatherResults = await weatherRun;
+	for (const r of weatherResults) if (r.status === "rejected") console.error("weather run failed", r.reason);
+	return {
+		weatherSent: weatherResults.filter(r => r.status === "fulfilled" && r.value).length,
+		weatherTotal: config.weather.length,
+		remindersSent: sent.length,
+		remindersDue: filtered.length
+	};
+}
+
+async function forceCron(env: Env, chat: number) {
+	try {
+		const r = await runCron(env);
+		await tgReport(
+			`cron run finished\nweather: ${r.weatherSent}/${r.weatherTotal} sent\nreminders: ${r.remindersSent}/${r.remindersDue} due sent`,
+			env.TG_TOKEN,
+			chat
+		);
+	} catch (e) {
+		console.error("forced cron run failed", e);
+		await tgReport(`cron run failed: ${e instanceof Error ? e.message : String(e)}`, env.TG_TOKEN, chat);
+	}
+}
+
 async function route(parsed: any, env: Env, rinputs: Rinputs) {
 	if (parsed?.iq) {
 		const config = await rinputs.storage.get("config");
@@ -121,6 +149,16 @@ async function route(parsed: any, env: Env, rinputs: Rinputs) {
 			parsed.message.chat.id
 		);
 
+		return;
+	}
+
+	// checks the raw sender: parsed.origin.sender falls back to TG_ME when `from` is missing
+	if (
+		parsed.personal &&
+		String(parsed.raw.message?.from?.id) === env.TG_ME &&
+		parsed.origin.text.split(/[\s@]/)[0] === FORCE_CRON_COMMAND
+	) {
+		await forceCron(env, parsed.raw.message.chat.id);
 		return;
 	}
 
