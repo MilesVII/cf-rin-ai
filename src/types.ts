@@ -19,8 +19,12 @@ export type Ask = (
 	dialog: ChainLink[],
 	systemPrompt: string | null,
 	models: string[],
-	maxTokens?: number
+	maxTokens?: number,
+	// openrouter's unified reasoning control; omitted = model default
+	reasoningEffort?: ReasoningEffort
 ) => Promise<AskResult>;
+
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
 
 export type Rinputs = {
 	message: RinMessage,

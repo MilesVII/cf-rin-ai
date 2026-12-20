@@ -1,6 +1,7 @@
 import { encode } from "uint8-to-base64";
 import { digest, fetchForecast, plainReport, PressureUnit } from "./meteo";
 import { ask } from "./or";
+import type { ReasoningEffort } from "./types";
 import { splitText, TG_TEXT_LIMIT, tgReport } from "./utils";
 
 export type WeatherSubscriber = {
@@ -19,6 +20,8 @@ export type WeatherSubscriber = {
 	pressureUnit?: PressureUnit,
 	// openrouter models, tried in order; default DEFAULT_MODELS
 	models?: string[],
+	// default "low": hidden reasoning counts against the output token limit
+	reasoningEffort?: ReasoningEffort,
 	// open-meteo weather model; default ecmwf_ifs025
 	meteoModel?: string,
 	// optional image (e.g. a synoptic chart) shown to the LLM as extra context;
@@ -27,6 +30,9 @@ export type WeatherSubscriber = {
 };
 
 const DEFAULT_MODELS = ["deepseek/deepseek-v4.1-flash", "anthropic/claude-haiku-5.5"];
+
+// the answer itself is a few hundred tokens; the rest is headroom for reasoning
+const MAX_TOKENS = 4000;
 
 const SYSTEM_PROMPT = `You write a short daily weather heads-up that a Telegram bot sends to one person.
 You get a digest of the 7-day forecast for their place, already analyzed by code: pressure tendencies, pressure systems passing over (with the side they come from), air mass changes (front-like), daily extremes and a 6-hourly timeline.
@@ -164,7 +170,8 @@ export async function weather(sub: WeatherSubscriber, tgToken: string, orKey: st
 		[[true, userText, image]],
 		system,
 		sub.models ?? DEFAULT_MODELS,
-		1500
+		MAX_TOKENS,
+		sub.reasoningEffort ?? "low"
 	).catch((e: unknown) => ({
 		success: false as const,
 		code: 0,

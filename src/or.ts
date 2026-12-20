@@ -1,6 +1,6 @@
 import { Ask } from "./types"
 
-export const ask: Ask = async (key, dialog, systemPrompt, models, maxTokens = 3200) => {
+export const ask: Ask = async (key, dialog, systemPrompt, models, maxTokens = 3200, reasoningEffort) => {
 	const messages = [
 		systemPrompt ? {
 			role: "system",
@@ -36,10 +36,9 @@ export const ask: Ask = async (key, dialog, systemPrompt, models, maxTokens = 32
 			body: JSON.stringify({
 				models: models ?? ["google/gemini-2.0-flash-exp:free"],
 				messages,
-				// reasoning: {
-				// 	effort: "none"
-				// },
-				max_completion_tokens: maxTokens
+				// "none" is not accepted by every model, so callers opt in per call
+				...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
+				max_tokens: maxTokens
 			})
 		}
 	);
@@ -53,7 +52,13 @@ export const ask: Ask = async (key, dialog, systemPrompt, models, maxTokens = 32
 			return {
 				success: false,
 				code: response.status,
-				message: yapping.error?.message ?? `empty answer (finish reason: ${choice?.finish_reason ?? "none"})`
+				message: yapping.error?.message ?? [
+					`empty answer (finish reason: ${choice?.finish_reason ?? "none"}`,
+					yapping.model ? `, model ${yapping.model}` : "",
+					yapping.usage?.completion_tokens_details?.reasoning_tokens
+						? `, ${yapping.usage.completion_tokens_details.reasoning_tokens} reasoning tokens` : "",
+					")"
+				].join("")
 			};
 		}
 		return {
